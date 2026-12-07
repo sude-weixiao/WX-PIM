@@ -1,4 +1,4 @@
-"""将会话维护提示词合入目标项目。WX-WCM 维护本文件，WX-PIM 随模板分发同一份工具。"""
+"""将会话维护与协作提示词合入目标项目。WX-WCM 维护本文件，WX-PIM 随模板分发同一份工具。"""
 
 import argparse
 import sys
@@ -15,9 +15,17 @@ MAINTENANCE = """## 会话信息的主动维护
 
 多个会话共同参与工作时，各自维护职责范围内的信息，及时更新共享内容，并在使用相关信息时核对其当前有效性。"""
 
+COORDINATION = """## 会话间的信息感知与工作协调
+
+每个会话开始或恢复工作时，应查阅项目会话索引，了解其他会话的职责及涉及内容。
+
+工作过程中，根据实际需要查阅相关会话的记录、成果及原始讨论，充分利用已有信息，避免重复工作。
+
+涉及其他会话正在处理的事项或共享内容时，应主动核对最新进展，明确各自的工作范围，协调相关工作，避免相互覆盖或产生冲突。"""
+
 
 def register_entry(path: Path, entry: str = "") -> None:
-    """在文件锁内仅追加缺少的入口和维护段落，保留原有指令、编码标记和换行格式。"""
+    """在文件锁内补齐阅读入口和两项会话规范的缺失段落，保留原有指令、编码标记和换行格式。"""
     from fcntl import LOCK_EX, flock
 
     if path.is_symlink():
@@ -32,7 +40,8 @@ def register_entry(path: Path, entry: str = "") -> None:
             if previous.strip() and "## 工作上下文" not in lines:
                 paragraphs.append("## 工作上下文")
             paragraphs.append(entry)
-        paragraphs.extend(part for part in MAINTENANCE.split("\n\n") if part not in lines)
+        for section in (MAINTENANCE, COORDINATION):
+            paragraphs.extend(part for part in section.split("\n\n") if part not in lines)
         if not paragraphs:
             return
         if not previous.strip():
@@ -46,7 +55,7 @@ def register_entry(path: Path, entry: str = "") -> None:
 
 
 def register_project(project: Path, entry: str = "") -> None:
-    """启用项目级会话维护，同时补齐该项目中已有且生效的覆盖指引。"""
+    """登记项目级会话维护与协作规范，同时补齐已有且生效的覆盖指引。"""
     project = project.resolve(strict=True)
     if not project.is_dir() or project == Path(__file__).resolve().parent:
         raise ValueError("请选择用于实际工作的目标项目目录。")
@@ -59,11 +68,11 @@ def register_project(project: Path, entry: str = "") -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="将会话信息的主动维护规范写入指定项目的 AGENTS.md。")
+    parser = argparse.ArgumentParser(description="将会话主动维护与工作协调规范写入指定项目的 AGENTS.md。")
     parser.add_argument("project", type=Path, help="已确认的目标项目根目录")
     args = parser.parse_args()
     try:
         register_project(args.project)
     except (OSError, ValueError) as error:
         sys.exit(f"项目指引登记未完成：{error}")
-    print(f"已为 {args.project.resolve()} 登记会话维护规范。")
+    print(f"已为 {args.project.resolve()} 登记会话维护与协作规范。")
