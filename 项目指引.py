@@ -1,0 +1,69 @@
+"""将会话维护提示词合入目标项目。WX-WCM 维护本文件，WX-PIM 随模板分发同一份工具。"""
+
+import argparse
+import sys
+from pathlib import Path
+
+
+MAINTENANCE = """## 会话信息的主动维护
+
+每个会话应主动分析自身工作产生的信息，根据实际用途和保留价值，及时维护会话记录及相关项目资料。
+
+工作过程中出现重要变化、形成有效结论或完成阶段性任务时，应及时更新相关信息。任务结束或暂停时，主动检查记录的完整性、准确性和接续条件。
+
+对持续积累的历史信息，应根据有效性、重复程度和保留价值进行整理。合并重复内容，更新失效信息，保留重要决定、必要依据及仍有价值的历史记录。清理范围遵循原始资料保护和维护权限的约定。
+
+多个会话共同参与工作时，各自维护职责范围内的信息，及时更新共享内容，并在使用相关信息时核对其当前有效性。"""
+
+
+def register_entry(path: Path, entry: str = "") -> None:
+    """在文件锁内仅追加缺少的入口和维护段落，保留原有指令、编码标记和换行格式。"""
+    from fcntl import LOCK_EX, flock
+
+    if path.is_symlink():
+        raise ValueError(f"{path.name} 是符号链接，请核对其指向后合并项目入口。")
+    with path.open("a+b") as guide:
+        flock(guide, LOCK_EX)
+        guide.seek(0)
+        previous = guide.read().decode("utf-8-sig")
+        lines = {line.strip() for line in previous.splitlines()}
+        paragraphs = []
+        if entry and entry not in lines:
+            if previous.strip() and "## 工作上下文" not in lines:
+                paragraphs.append("## 工作上下文")
+            paragraphs.append(entry)
+        paragraphs.extend(part for part in MAINTENANCE.split("\n\n") if part not in lines)
+        if not paragraphs:
+            return
+        if not previous.strip():
+            paragraphs.insert(0, "# 项目指引")
+        newline = "\r\n" if "\r\n" in previous else "\n"
+        prefix = ""
+        if previous.strip():
+            prefix = "\n" if previous.endswith("\n") else "\n\n"
+        additions = prefix + "\n\n".join(paragraphs) + "\n"
+        guide.write(additions.replace("\n", newline).encode("utf-8"))
+
+
+def register_project(project: Path, entry: str = "") -> None:
+    """启用项目级会话维护，同时补齐该项目中已有且生效的覆盖指引。"""
+    project = project.resolve(strict=True)
+    if not project.is_dir() or project == Path(__file__).resolve().parent:
+        raise ValueError("请选择用于实际工作的目标项目目录。")
+    override = project / "AGENTS.override.md"
+    if override.is_symlink():
+        raise ValueError("AGENTS.override.md 是符号链接，请核对其指向后合并项目入口。")
+    register_entry(project / "AGENTS.md", entry)
+    if override.is_file() and override.read_bytes().strip():
+        register_entry(override, entry)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="将会话信息的主动维护规范写入指定项目的 AGENTS.md。")
+    parser.add_argument("project", type=Path, help="已确认的目标项目根目录")
+    args = parser.parse_args()
+    try:
+        register_project(args.project)
+    except (OSError, ValueError) as error:
+        sys.exit(f"项目指引登记未完成：{error}")
+    print(f"已为 {args.project.resolve()} 登记会话维护规范。")
