@@ -1,84 +1,117 @@
-"""为已套用标准 PIM 目录的项目补齐会话管理入口。"""
+"""为新项目或已有项目接入共享协作入口，并按需补齐本机会话导航。"""
 
 import argparse
 import os
-import re
 import sys
-from fcntl import LOCK_EX, flock
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
-from 项目指引 import register_project
-
-
-TEMPLATE = Path(__file__).resolve().parent
-AI_RECORDS = Path("本机记录/记录/AI记录")
-READER = AI_RECORDS / "阅读入口.md"
-SESSION_INDEX = AI_RECORDS / "会话/会话索引.md"
-ENTRY = (
-    f"从[AI 阅读入口]({READER.as_posix()})接续项目工作。"
-    f"首次形成值得回查的内容时，在[会话索引]({SESSION_INDEX.as_posix()})登记本会话，"
-    "后续按事项更新同一份说明。并行任务分别维护各自的交接停点。项目正文缺少依据时，再查相关会话和成果。"
+from 协作入口 import (
+    ENTRY, NAV, PAGES, SHARED, TEMPLATE, add_template, append_links,
+    checked_path, review, shared_targets,
 )
+from 项目指引 import COORDINATION, INITIALIZATION, MAINTENANCE, register_project
 
 
-def add_template(source: Path, target: Path) -> None:
-    """只补空白模板。并发接入时以先落盘的完整文件为准，保留已有会话资料。"""
-    if target.is_file():
-        return
-    with NamedTemporaryFile(dir=target.parent) as draft:
-        draft.write(source.read_bytes())
-        draft.flush()
-        try:
-            os.link(draft.name, target)
-        except FileExistsError:
-            if not target.is_file():
-                raise
-
-
-def add_index_link(page: Path, index: Path) -> None:
-    """在已有导航末尾补齐会话入口，锁内核对相对路径，保留原文和换行格式。"""
-    relative = index.relative_to(page.parent)
-    with page.open("r+b") as document:
-        flock(document, LOCK_EX)
-        text = document.read().decode("utf-8-sig")
-        links = re.findall(r"\]\(([^)]+)\)", text)
-        if any(Path(link.strip("<>").split("#", 1)[0]) == relative for link in links):
-            return
+def register_guides(project: Path, guides: list, preview: bool) -> None:
+    """保留共用指引来源。无 POSIX 文件锁时串行追加同一组缺失段落。"""
+    sections = [ENTRY, INITIALIZATION, MAINTENANCE, COORDINATION]
+    for guide in guides:
+        data = guide.read_bytes() if guide.exists() else b""
+        text = data.decode("utf-8-sig")
+        lines = {line.strip() for line in text.splitlines()}
+        missing = [part for section in sections for part in section.split("\n\n") if part not in lines]
+        if not missing:
+            continue
+        print("拟补指引" if preview else "补指引", guide.name)
+        if preview or os.name == "posix":
+            continue
+        if not text.strip():
+            missing.insert(0, "# 项目指引")
+        elif ENTRY in missing and "## 工作上下文" not in lines:
+            missing.insert(0, "## 工作上下文")
         newline = "\r\n" if "\r\n" in text else "\n"
-        gap = newline if text.endswith("\n") else newline * 2
-        route = f"按事项查找参与会话及其成果，见[会话索引]({relative.as_posix()})。"
-        document.write((gap + route + newline).encode("utf-8"))
+        prefix = "" if not text else "\n" if text.endswith("\n") else "\n\n"
+        with guide.open("ab") as stream:
+            stream.write((prefix + "\n\n".join(missing) + "\n").replace("\n", newline).encode("utf-8"))
+    if not preview and os.name == "posix":
+        register_project(project, ENTRY)
 
 
-def connect_sessions(project: Path) -> None:
-    """接入标准项目的私有会话目录和导航，再通过共用工具登记项目级提示词。"""
+def connect_sessions(project: Path, *, init=False, preview=False, folder=SHARED,
+                     overrides=(None, None, None), private=Path("本机记录")) -> None:
+    """先检查目标与冲突，再补入口。私有资料只在本机目录内补链接，绝不搬入共享区。"""
     project = project.resolve(strict=True)
-    reader = project / READER
-    if project == TEMPLATE or not reader.is_file():
-        raise ValueError("请指定已套用项目信息管理的目标项目根目录，核对 AI 阅读入口。")
-    index = project / SESSION_INDEX
-    form = index.with_name("会话模板.md")
-    local_index = project / "本机记录/本机记录索引.md"
-    for path in (reader, index, form, local_index):
-        if path.resolve() != path:
-            raise ValueError(f"路径经过符号链接，请核对实际维护位置：{path}")
+    if not project.is_dir() or project == TEMPLATE or TEMPLATE in project.parents:
+        raise ValueError("请选择模板以外的实际项目目录。")
+    nav = checked_path(project, NAV)
+    reader = checked_path(project, private / "记录/AI记录/阅读入口.md")
+    if not private.parts or private.anchor or ".." in private.parts or private.parts[0].casefold() == ".git":
+        raise ValueError("请指定独立的本机记录目录。")
+    if init and (folder != SHARED or any(overrides) or private != Path("本机记录")):
+        raise ValueError("自定义项目请沿用现有导航，不与 --init 同用。")
+    if not init and not nav.is_file() and not reader.is_file():
+        raise ValueError("缺少项目信息管理.md 或本机阅读入口。新项目请显式使用 --init。")
+    method = checked_path(project, Path("documents/系统/开发指南/项目信息维护.md"))
+    targets = shared_targets(project, folder, overrides, private)
+    guides = [checked_path(project, Path("AGENTS.md"))]
+    override = checked_path(project, Path("AGENTS.override.md"))
+    if override.is_file() and override.read_bytes().strip():
+        guides.append(override)
+    reserved = {str(path).casefold() for path in guides + [override, nav]}
+    if any(str(path).casefold() in reserved for path in targets.values()):
+        raise ValueError("请将共享正文与项目指引分开。")
+    files = {}
+    if init:
+        for source in sorted((TEMPLATE / "documents").rglob("*.md")):
+            relative = source.relative_to(TEMPLATE)
+            files[checked_path(project, relative)] = checked_path(TEMPLATE, relative)
+        files[nav] = TEMPLATE / NAV
+    for title, target in targets.items():
+        files[target] = TEMPLATE / SHARED / (title + ".md")
+    local = checked_path(project, private / "本机记录索引.md")
+    index = reader.parent / "会话/会话索引.md"
+    if reader.is_file():
+        for path in (index, index.with_name("会话模板.md")):
+            destination = checked_path(project, path.relative_to(project))
+            files[destination] = TEMPLATE / "本机记录" / path.relative_to(project / private)
+    for path in {nav, *guides, reader, local, method, *files}:
+        if path.exists():
+            path.read_text(encoding="utf-8-sig")
+    for target, source in files.items():
+        add_template(source, target, preview, targets if target == index else None)
+    if not nav.exists() and not init:
+        print("拟新建" if preview else "补建", nav, "请在共享入口补充项目目标及业务、系统正文的真实路径。")
+        if not preview:
+            with nav.open("x", encoding="utf-8") as stream:
+                stream.write("# 项目信息管理\n")
+    if nav.is_file():
+        append_links(nav, targets, "## 项目协作", preview)
+    if reader.is_file():
+        for page in (reader, local):
+            if page.is_file():
+                append_links(page, {"共享入口": nav, "会话索引": index}, "## 接续入口", preview)
+    register_guides(project, guides, preview)
+    review(project, [nav, *guides, method, *dict.fromkeys(targets.values())], private)
+    print("只读预览结束。" if preview else "入口处理结束。", "请核对原有正文、分工与共享范围，按事实完成接入。")
 
-    index.parent.mkdir(exist_ok=True)
-    for target in (form, index):
-        add_template(TEMPLATE / target.relative_to(project), target)
-    add_index_link(reader, index)
-    if local_index.is_file():
-        add_index_link(local_index, index)
-    register_project(project, ENTRY)
+
+def main() -> None:
+    """解析目录及已有正文映射，遇到冲突时保留现场并明确报告。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path, help="已确认的项目根目录")
+    parser.add_argument("--init", action="store_true", help="为全新项目补齐标准共享文档和总入口")
+    parser.add_argument("--check", action="store_true", help="只读预览缺失入口和旧版提示")
+    parser.add_argument("--shared-dir", type=Path, default=SHARED, help="项目内共享协作目录")
+    parser.add_argument("--local-dir", type=Path, default=Path("本机记录"), help="本机记录所在的项目内目录")
+    for option, title in zip(("progress", "plan", "decisions"), PAGES):
+        parser.add_argument("--" + option, type=Path, help="复用已有的" + title + "相对路径")
+    args = parser.parse_args()
+    try:
+        connect_sessions(args.project, init=args.init, preview=args.check, folder=args.shared_dir,
+                         overrides=(args.progress, args.plan, args.decisions), private=args.local_dir)
+    except (OSError, ValueError) as error:
+        sys.exit(f"接入未完成，请核对现场及已列出的改动：{error}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", type=Path, help="已采用标准 PIM 目录的项目根目录")
-    args = parser.parse_args()
-    try:
-        connect_sessions(args.project)
-    except (OSError, ValueError) as error:
-        sys.exit(f"会话管理接入未完成：{error}")
-    print(f"已为 {args.project.resolve()} 接入会话管理。")
+    main()
