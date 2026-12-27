@@ -20,6 +20,12 @@ ENTRY = (
     "共享文件不会自动派单或授予操作权限。"
 )
 
+CONTINUITY = (
+    "按项目约定的共享来源核对上次阅读后的相关变化，另查代码与运行版本。"
+    "确认重要结论后核对依据、范围、生效条件、例外和已过时的待办。"
+    "影响正在执行的工作时，按当次授权定向通知，必要时核实对方理解和实际执行情况。"
+)
+
 
 def checked_path(root: Path, relative: Path) -> Path:
     """校验所有将访问的相对路径，拒绝目录逃逸、链接、非普通文件及有多个硬链接的目标。"""
@@ -65,10 +71,43 @@ def add_template(source: Path, target: Path, preview: bool, routes=None) -> None
         temp.unlink()
 
 
+def markdown_body(text: str) -> str:
+    """忽略围栏内的命令和示例，避免把演示入口当成项目约定。"""
+    lines = []
+    fence = ""
+    for line in text.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker:
+            fence = marker[1]
+        else:
+            lines.append(line)
+    return re.sub(r"<!--.*?-->", "", "\n".join(lines), flags=re.S)
+
+
+def visible_links(text: str) -> str:
+    """排除正文中用反引号展示的链接写法。"""
+    return re.sub(r"`[^`\n]*`", "", text)
+
+
+def link_labels(text: str) -> set:
+    """提取正文链接的显示文字，忽略图片和行内代码示例。"""
+    labels = re.findall(r"(?<!!)\[([^\]\n]+)\](?:\(\s*[^)\s]|\[[^\]\n]*\])", visible_links(text))
+    return {name.strip(" *") for label in labels for name in label.split("、")}
+
+
+def has_shared_entry(text: str) -> bool:
+    """识别明确标作共享入口的自定义导航，包括远端页面和其他工作副本。"""
+    names = ("共享入口", "共享总入口", "共享项目入口", "项目协作入口", "协作信息入口", "共享来源")
+    return any(label.endswith(names) for label in link_labels(text))
+
+
 def linked_paths(text: str) -> set:
     """提取行内链接的路径部分，用于保留已有标签和锚点。"""
     return {Path(unquote(link.strip("<>").split("#", 1)[0]))
-            for link in re.findall(r"\]\((<[^>]+>|[^)]+)\)", text)}
+            for link in re.findall(r"\]\((<[^>]+>|[^)]+)\)", visible_links(text))}
 
 
 def append_links(page: Path, links: dict, heading: str, preview: bool) -> None:
@@ -78,11 +117,15 @@ def append_links(page: Path, links: dict, heading: str, preview: bool) -> None:
             from fcntl import LOCK_EX, flock
             flock(document, LOCK_EX)
         text = document.read().decode("utf-8-sig")
-        known = linked_paths(text)
+        body = markdown_body(text)
+        known = linked_paths(body)
         missing = []
         for target in dict.fromkeys(links.values()):
             title = "、".join(key for key, path in links.items() if path == target)
             relative = Path(os.path.relpath(target, page.parent))
+            if title == "共享入口" and relative not in known and has_shared_entry(body):
+                print("保留已有共享入口，请核对其适用范围。", page.name)
+                continue
             if relative not in known:
                 missing.append(f"[{title}](<{relative.as_posix()}>)")
                 known.add(relative)
@@ -101,6 +144,9 @@ def append_links(page: Path, links: dict, heading: str, preview: bool) -> None:
 def shared_targets(project: Path, folder: Path, overrides: tuple, private: Path) -> dict:
     """解析三类共享正文，可以复用同一个已有文件，禁止引用私有目录。"""
     targets = {}
+    nav = checked_path(project, NAV)
+    body = markdown_body(nav.read_text(encoding="utf-8-sig")) if nav.is_file() else ""
+    labels, known = link_labels(body), linked_paths(body)
     private_parts = tuple(part.casefold() for part in private.parts)
     for title, existing in zip(PAGES, overrides):
         relative = existing or folder / (title + ".md")
@@ -114,6 +160,9 @@ def shared_targets(project: Path, folder: Path, overrides: tuple, private: Path)
         path = checked_path(project, relative)
         if existing and not path.is_file():
             raise ValueError(f"指定复用的共享正文不存在：{relative}")
+        if title in labels and relative not in known:
+            print("保留已有同名入口，请核对其维护来源。", title)
+            continue
         targets[title] = path
     return targets
 
@@ -133,7 +182,7 @@ def review(project: Path, pages: list, private: Path) -> None:
             findings.append("需合并共享维护方法")
         if not text.strip() or (path.stem in PAGES and path.read_bytes() == (TEMPLATE / SHARED / path.name).read_bytes()):
             findings.append("正文待填写")
-        for link in linked_paths(text):
+        for link in linked_paths(markdown_body(text)):
             if link.anchor or str(link).startswith(("file:", "codex:")):
                 findings.append("绝对路径或私有链接")
                 continue

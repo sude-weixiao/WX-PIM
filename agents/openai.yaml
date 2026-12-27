@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目信息管理"
+  short_description: "核对项目共享来源与版本变化，维护有效决策、进度、计划和私有交接"
+  default_prompt: "请用 $project-information 核对当前项目的共享来源与变更，整理有效决定、进度及待办，保留既有正文和个人记录边界。"
